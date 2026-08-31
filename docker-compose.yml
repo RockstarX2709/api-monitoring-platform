@@ -1,0 +1,55 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: api-monitor-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: monitor_user
+      POSTGRES_PASSWORD: monitor_password
+      POSTGRES_DB: api_monitor_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_monitor_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U monitor_user -d api_monitor_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: api-monitor-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://monitor_user:monitor_password@db:5432/api_monitor_db
+      - JWT_SECRET=production-secret-jwt-key-change-in-prod-2026
+      - DEFAULT_POLL_INTERVAL_SECONDS=60
+      - POLLER_CONCURRENCY_LIMIT=25
+      - DEGRADED_LATENCY_THRESHOLD_MS=1000.0
+      - ENABLE_BACKGROUND_POLLER=true
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: api-monitor-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_monitor_data:
+
+networks:
+  default:
+    name: api-monitor-net
