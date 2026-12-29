@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { User } from '../types';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import { api } from '../services/api';
+import { User } from '../types';
 
 interface AuthContextType {
   user: User | null;
@@ -10,6 +10,7 @@ interface AuthContextType {
   register: (email: string, pass: string, name?: string) => Promise<void>;
   demoLogin: () => Promise<void>;
   logout: () => void;
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -18,6 +19,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(localStorage.getItem('api_monitor_token'));
   const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const refreshUser = async () => {
+    const profile = await api.getMe();
+    setUser(profile);
+  };
 
   useEffect(() => {
     const initAuth = async () => {
@@ -66,7 +72,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, isLoading, login, register, demoLogin, logout }}>
+    <AuthContext.Provider
+      value={{ user, token, isLoading, login, register, demoLogin, logout, refreshUser }}
+    >
       {children}
     </AuthContext.Provider>
   );

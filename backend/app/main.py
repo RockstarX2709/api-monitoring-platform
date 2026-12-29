@@ -1,115 +1,89 @@
+import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.future import select
-from sqlalchemy import func
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.v1 import analytics, auth, endpoints, incidents, notifications, ws
 from app.core.config import settings
+from app.core.logging import configure_logging
+from app.core.middleware import RequestContextAndSecurityMiddleware
 from app.db import database
-from app.models.models import MonitorEndpoint, EndpointStatus
 from app.services.poller import poller
-from app.api.v1 import auth, endpoints, alerts, analytics
 
-async def seed_initial_monitors():
-    """Seeds default sample endpoints for instant observability out-of-the-box."""
-    async with database.AsyncSessionLocal() as db:
-        stmt = select(func.count(MonitorEndpoint.id))
-        res = await db.execute(stmt)
-        count = res.scalar() or 0
+configure_logging()
+logger = logging.getLogger(__name__)
 
-        if count == 0:
-            sample_endpoints = [
-                MonitorEndpoint(
-                    name="GitHub Public API",
-                    url="https://api.github.com",
-                    http_method="GET",
-                    expected_status_code=200,
-                    check_interval_seconds=60,
-                    timeout_seconds=10.0,
-                    is_active=True,
-                    current_status=EndpointStatus.PENDING,
-                    uptime_percentage_24h=100.0
-                ),
-                MonitorEndpoint(
-                    name="HTTPBin Healthcheck",
-                    url="https://httpbin.org/status/200",
-                    http_method="GET",
-                    expected_status_code=200,
-                    check_interval_seconds=60,
-                    timeout_seconds=10.0,
-                    is_active=True,
-                    current_status=EndpointStatus.PENDING,
-                    uptime_percentage_24h=100.0
-                ),
-                MonitorEndpoint(
-                    name="Cloudflare DNS Resolver",
-                    url="https://1.1.1.1",
-                    http_method="GET",
-                    expected_status_code=200,
-                    check_interval_seconds=60,
-                    timeout_seconds=10.0,
-                    is_active=True,
-                    current_status=EndpointStatus.PENDING,
-                    uptime_percentage_24h=100.0
-                ),
-                MonitorEndpoint(
-                    name="JSONPlaceholder Mock Backend",
-                    url="https://jsonplaceholder.typicode.com/posts/1",
-                    http_method="GET",
-                    expected_status_code=200,
-                    check_interval_seconds=60,
-                    timeout_seconds=10.0,
-                    is_active=True,
-                    current_status=EndpointStatus.PENDING,
-                    uptime_percentage_24h=100.0
-                ),
-            ]
-            db.add_all(sample_endpoints)
-            await db.commit()
-            print(f"[Main] Seeded {len(sample_endpoints)} sample monitoring endpoints.")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
-    print("[Main] Initializing database tables...")
+    logger.info("Initializing database schema...")
     await database.init_db()
-    await seed_initial_monitors()
-    print("[Main] Starting concurrent background polling engine...")
+    logger.info("Starting asynchronous polling engine...")
     poller.start()
-    yield
-    # Shutdown
-    print("[Main] Stopping background polling engine...")
-    poller.stop()
+    try:
+        yield
+    finally:
+        logger.info("Shutting down asynchronous polling engine...")
+        await poller.stop()
+        await database.dispose_db()
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    description="Real-time API availability, network latency, and service health monitoring platform.",
-    version="1.0.0",
-    lifespan=lifespan
+    description="Production-grade API availability, latency, and incident observability platform.",
+    version=settings.VERSION,
+    lifespan=lifespan,
 )
 
-# CORS middleware
+app.add_middleware(RequestContextAndSecurityMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
 
-# Mount API Routers
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(endpoints.router, prefix=settings.API_V1_STR)
-app.include_router(alerts.router, prefix=settings.API_V1_STR)
+app.include_router(incidents.router, prefix=settings.API_V1_STR)
+app.include_router(notifications.router, prefix=settings.API_V1_STR)
 app.include_router(analytics.router, prefix=settings.API_V1_STR)
+app.include_router(ws.router, prefix=settings.API_V1_STR)
+
 
 @app.get("/health", tags=["System Health"])
 async def health_check():
     return {
         "status": "healthy",
         "service": settings.PROJECT_NAME,
-        "poller_active": poller.is_running
+        "version": settings.VERSION,
+        "poller_active": poller.is_running,
     }
+
+
+@app.get("/health/ready", tags=["System Health"])
+async def readiness_check(db: AsyncSession = Depends(database.get_db)):
+    try:
+        await db.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database readiness check failed",
+        ) from exc
+
+    return {
+        "status": "ready",
+        "database": "connected",
+        "poller_active": poller.is_running,
+        "active_checks": poller.active_checks,
+    }
+
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)

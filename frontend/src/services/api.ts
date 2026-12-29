@@ -1,10 +1,21 @@
 import {
+  AnalyticsOverview,
   AuthResponse,
   DashboardSummary,
+  EndpointCreatePayload,
   EndpointDetail,
-  IncidentAlert,
+  EndpointStatus,
+  EndpointUpdatePayload,
+  HealthCheckLog,
+  Incident,
+  IncidentStatus,
   MonitorEndpoint,
+  NotificationChannel,
+  NotificationLog,
+  PaginatedResponse,
   User,
+  UserPreference,
+  WorkerHealth,
 } from '../types';
 
 const API_BASE = '/api/v1';
@@ -17,116 +28,185 @@ function getAuthHeaders(): HeadersInit {
   };
 }
 
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      ...getAuthHeaders(),
+      ...(init?.headers || {}),
+    },
+  });
+
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === 'string') {
+        message = body.detail;
+      } else if (Array.isArray(body?.detail) && body.detail[0]?.msg) {
+        message = body.detail[0].msg;
+      }
+    } catch {
+      // ignore json parse failure
+    }
+    throw new Error(message);
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return res.json();
+}
+
 export const api = {
   // Auth
-  async login(email: string, password: string): Promise<AuthResponse> {
-    const res = await fetch(`${API_BASE}/auth/login`, {
+  login(email: string, password: string): Promise<AuthResponse> {
+    return request('/auth/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Login failed' }));
-      throw new Error(err.detail || 'Login failed');
-    }
-    return res.json();
   },
 
-  async register(email: string, password: string, fullName?: string): Promise<AuthResponse> {
-    const res = await fetch(`${API_BASE}/auth/register`, {
+  register(email: string, password: string, fullName?: string): Promise<AuthResponse> {
+    return request('/auth/register', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password, full_name: fullName }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Registration failed' }));
-      throw new Error(err.detail || 'Registration failed');
-    }
-    return res.json();
   },
 
-  async demoLogin(): Promise<AuthResponse> {
-    const res = await fetch(`${API_BASE}/auth/demo`, {
+  demoLogin(): Promise<AuthResponse> {
+    return request('/auth/demo', { method: 'POST' });
+  },
+
+  getMe(): Promise<User> {
+    return request('/auth/me');
+  },
+
+  updateMe(fullName: string): Promise<User> {
+    return request('/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify({ full_name: fullName }),
+    });
+  },
+
+  changePassword(currentPassword: string, newPassword: string): Promise<{ message: string }> {
+    return request('/auth/change-password', {
       method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     });
-    if (!res.ok) throw new Error('Demo login failed');
-    return res.json();
-  },
-
-  async getMe(): Promise<User> {
-    const res = await fetch(`${API_BASE}/auth/me`, {
-      headers: getAuthHeaders(),
-    });
-    if (!res.ok) throw new Error('Failed to fetch user profile');
-    return res.json();
   },
 
   // Endpoints
-  async listEndpoints(): Promise<MonitorEndpoint[]> {
-    const res = await fetch(`${API_BASE}/endpoints`, {
-      headers: getAuthHeaders(),
-    });
-    if (!res.ok) throw new Error('Failed to fetch endpoints');
-    return res.json();
+  listEndpoints(params?: {
+    search?: string;
+    status?: EndpointStatus;
+    is_active?: boolean;
+    page?: number;
+    page_size?: number;
+  }): Promise<PaginatedResponse<MonitorEndpoint>> {
+    const q = new URLSearchParams();
+    if (params?.search) q.set('search', params.search);
+    if (params?.status) q.set('status', params.status);
+    if (params?.is_active !== undefined) q.set('is_active', String(params.is_active));
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.page_size) q.set('page_size', String(params.page_size));
+    const qs = q.toString();
+    return request(`/endpoints${qs ? `?${qs}` : ''}`);
   },
 
-  async createEndpoint(data: {
-    name: string;
-    url: string;
-    http_method?: string;
-    expected_status_code?: number;
-    check_interval_seconds?: number;
-    timeout_seconds?: number;
-  }): Promise<MonitorEndpoint> {
-    const res = await fetch(`${API_BASE}/endpoints`, {
+  createEndpoint(payload: EndpointCreatePayload): Promise<MonitorEndpoint> {
+    return request('/endpoints', {
       method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify(data),
+      body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to create endpoint' }));
-      throw new Error(err.detail || 'Failed to create endpoint');
-    }
-    return res.json();
   },
 
-  async getEndpointDetail(id: string, hours = 24): Promise<EndpointDetail> {
-    const res = await fetch(`${API_BASE}/endpoints/${id}?hours=${hours}`, {
-      headers: getAuthHeaders(),
-    });
-    if (!res.ok) throw new Error('Failed to fetch endpoint details');
-    return res.json();
+  getEndpointDetail(id: string, hours = 24): Promise<EndpointDetail> {
+    return request(`/endpoints/${id}?hours=${hours}`);
   },
 
-  async deleteEndpoint(id: string): Promise<void> {
-    const res = await fetch(`${API_BASE}/endpoints/${id}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders(),
-    });
-    if (!res.ok) throw new Error('Failed to delete endpoint');
+  getEndpointLogs(id: string, page = 1, pageSize = 20): Promise<PaginatedResponse<HealthCheckLog>> {
+    return request(`/endpoints/${id}/logs?page=${page}&page_size=${pageSize}`);
   },
 
-  async triggerManualCheck(id: string): Promise<MonitorEndpoint> {
-    const res = await fetch(`${API_BASE}/endpoints/${id}/check`, {
+  updateEndpoint(id: string, payload: EndpointUpdatePayload): Promise<MonitorEndpoint> {
+    return request(`/endpoints/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteEndpoint(id: string): Promise<void> {
+    return request(`/endpoints/${id}`, { method: 'DELETE' });
+  },
+
+  triggerManualCheck(id: string): Promise<MonitorEndpoint> {
+    return request(`/endpoints/${id}/check`, { method: 'POST' });
+  },
+
+  // Incidents
+  listIncidents(params?: {
+    status?: IncidentStatus;
+    endpoint_id?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<PaginatedResponse<Incident>> {
+    const q = new URLSearchParams();
+    if (params?.status) q.set('status', params.status);
+    if (params?.endpoint_id) q.set('endpoint_id', params.endpoint_id);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.page_size) q.set('page_size', String(params.page_size));
+    const qs = q.toString();
+    return request(`/incidents${qs ? `?${qs}` : ''}`);
+  },
+
+  acknowledgeIncident(id: string, note?: string): Promise<Incident> {
+    return request(`/incidents/${id}/acknowledge`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      body: JSON.stringify({ note: note || undefined }),
     });
-    if (!res.ok) throw new Error('Failed to trigger manual check');
-    return res.json();
   },
 
-  // Analytics & Summary
-  async getDashboardSummary(): Promise<DashboardSummary> {
-    const res = await fetch(`${API_BASE}/analytics/summary`);
-    if (!res.ok) throw new Error('Failed to fetch summary');
-    return res.json();
+  resolveIncident(id: string, note?: string): Promise<Incident> {
+    return request(`/incidents/${id}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ note: note || undefined }),
+    });
   },
 
-  // Alerts
-  async listAlerts(resolved?: boolean): Promise<IncidentAlert[]> {
-    const url = resolved !== undefined ? `${API_BASE}/alerts?resolved=${resolved}` : `${API_BASE}/alerts`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('Failed to fetch alerts');
-    return res.json();
+  // Analytics & Worker Health
+  getDashboardSummary(): Promise<DashboardSummary> {
+    return request('/analytics/summary');
+  },
+
+  getAnalyticsOverview(hours = 24): Promise<AnalyticsOverview> {
+    return request(`/analytics/overview?hours=${hours}`);
+  },
+
+  getWorkerHealth(): Promise<WorkerHealth> {
+    return request('/analytics/worker-health');
+  },
+
+  // Notifications
+  getPreferences(): Promise<UserPreference> {
+    return request('/notifications/preferences');
+  },
+
+  updatePreferences(payload: UserPreference): Promise<UserPreference> {
+    return request('/notifications/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listNotificationLogs(page = 1, pageSize = 20): Promise<PaginatedResponse<NotificationLog>> {
+    return request(`/notifications/logs?page=${page}&page_size=${pageSize}`);
+  },
+
+  sendTestNotification(channel: NotificationChannel): Promise<NotificationLog> {
+    return request('/notifications/test', {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
+    });
   },
 };
